@@ -462,158 +462,254 @@ track(Services.UserInput.LastInputTypeChanged:Connect(function(p15)
     end
 end))
 
-local function updateHandles(p16, activeFace)
-    local v17 = p16.mouseDown and v_u_13.Dragging or (p16.mouseHovering and v_u_13.Hovering or v_u_13.None)
-    local v18, v19 = p16.coneHandle, p16.cylinderHandle
-    if v17 == 0 then
-        v18.Transparency = v_u_14.None.Transparency; v19.Transparency = v_u_14.None.Transparency
-    elseif v17 == 2 then
-        v18.Transparency = v_u_14.Dragging.Transparency; v19.Transparency = v_u_14.Dragging.Transparency
-    elseif v17 == 1 then
-        v18.Transparency = v_u_14.Hovering.Transparency; v19.Transparency = v_u_14.Hovering.Transparency
-    end
+-- ===== ArrowDragger (REESCRITO) =====
+-- * Seleccion de flechas por distancia en PANTALLA al segmento de cada flecha (radio generoso, mas grande en tactil),
+--   en vez de depender de MouseEnter/MouseButton1Down de los adornments (fallaban con flechas finas / solapadas).
+-- * El arrastre ya no "salta" al agarrar: se mide la distancia inicial y solo se envia el delta.
+-- * Animaciones suaves: aparicion con rebote, hover que crece y se ilumina, press, y las otras flechas se atenuan al arrastrar.
+local function arrowPickRadius()
+    local t = Services.UserInput:GetLastInputType()
+    if t == Enum.UserInputType.Touch then return 38 end
+    if t == Enum.UserInputType.Gamepad1 then return 32 end
+    return 18
+end
 
-    if activeFace and activeFace ~= p16.face then
-        v18.Visible = false
-    else
-        v18.Visible = true
+local function distPointSegment2D(p, a, b)
+    local ab = b - a
+    local len2 = ab:Dot(ab)
+    if len2 < 1e-6 then return (p - a).Magnitude end
+    local t = math.clamp((p - a):Dot(ab) / len2, 0, 1)
+    return (p - (a + ab * t)).Magnitude
+end
+
+local function easeOutBack(t)
+    t = math.clamp(t, 0, 1)
+    local c1, c3 = 1.70158, 2.70158
+    return 1 + c3 * (t - 1) ^ 3 + c1 * (t - 1) ^ 2
+end
+
+local function arrowPointerPos(inp)
+    if inp.UserInputType == Enum.UserInputType.Touch then
+        local inset = Services.Gui:GetGuiInset()
+        return Vector2.new(inp.Position.X + inset.X, inp.Position.Y + inset.Y)
     end
+    return Services.UserInput:GetMouseLocation()
+end
+
+local function arrowPivotAndSize(adornee)
+    local cf, size
+    if adornee:IsA("BasePart") then cf = adornee:GetPivot(); size = adornee.Size
+    elseif adornee:IsA("Model") then cf, size = adornee:GetBoundingBox() end
+    return cf, size
 end
 
 function ArrowDragger.new(_)
-    local v_u_21 = BaseAdornment.new()
-    setmetatable(v_u_21, ArrowDragger)
-    local v_u_22, v_u_23, v_u_24 = Instance.new("BindableEvent"), Instance.new("BindableEvent"), Instance.new("BindableEvent")
-    v_u_21.MouseDrag = v_u_22.Event
-    v_u_21.MouseButton1Down = v_u_23.Event
-    v_u_21.MouseButton1Up = v_u_24.Event
-    v_u_21.IsDragging = false
-    v_u_21.ActiveFace = nil
-    v_u_21.Faces = Enum.NormalId:GetEnumItems()
-    local v_u_25 = {}
-    local v_u_26 = nil
+    local self = BaseAdornment.new()
+    setmetatable(self, ArrowDragger)
+    local dragEvt, downEvt, upEvt = Instance.new("BindableEvent"), Instance.new("BindableEvent"), Instance.new("BindableEvent")
+    self.MouseDrag = dragEvt.Event
+    self.MouseButton1Down = downEvt.Event
+    self.MouseButton1Up = upEvt.Event
+    self.IsDragging = false
+    self.ActiveFace = nil
+    self.Faces = Enum.NormalId:GetEnumItems()
 
-    for v_u_27, v28 in Enum.NormalId:GetEnumItems() do
-        local v29 = Instance.new("ConeHandleAdornment")
-        v29.Parent = v_u_21._Instance; v29.ZIndex = 1; v29.AlwaysOnTop = true
-        local v30 = Instance.new("CylinderHandleAdornment")
-        v30.Parent = v_u_21._Instance; v30.ZIndex = 0; v30.AlwaysOnTop = true
+    local arrows = {}
+    local dragConn = nil
+    local dragStart, dragPivot, dragArrow = 0, nil, nil
+    local appear, hadAdornee = 0, false
+    local hoverIdx = nil
 
-        local c = getArrowColor(v28)
-        v29.Color3 = c
-        v30.Color3 = c
-
-        local v_u_31 = Vector3.fromNormalId(v28)
-        local v_u_32 = { mouseHovering = false, mouseDown = false, cylinderHandle = v30, coneHandle = v29, direction = v_u_31, face = v28.Name, scale = v_u_14.None.Scale }
-        v_u_25[v_u_27] = v_u_32
-        updateHandles(v_u_32)
-
-        for _, v_u_33 in { v29, v30 } do
-            v_u_33.MouseEnter:Connect(function() if v_u_21._Adornee then v_u_32.mouseHovering = true; updateHandles(v_u_25[v_u_27], v_u_21.ActiveFace) end end)
-            v_u_33.MouseLeave:Connect(function() if v_u_21._Adornee then v_u_32.mouseHovering = false; updateHandles(v_u_25[v_u_27], v_u_21.ActiveFace) end end)
-            v_u_33.MouseButton1Down:Connect(function()
-                if v_u_21._Adornee then
-                    if lockCamera then lockCamera() end
-                    v_u_32.mouseDown = true
-                    v_u_21.ActiveFace = v28.Name
-                    updateHandles(v_u_25[v_u_27], v_u_21.ActiveFace)
-                    v_u_23:Fire(v_u_31)
-                    v_u_21.IsDragging = true
-                    if v_u_26 == nil then
-                        local v_u_34 = v_u_33.CFrame
-                        local v35 = v_u_21._Adornee
-                        local v_u_36
-                        if v35:IsA("BasePart") then v_u_36 = v35:GetPivot()
-                        elseif v35:IsA("Model") then v_u_36 = v35:GetBoundingBox() end
-                        if useGlobalSpace then v_u_36 = CFrame.new(v_u_36.Position) end -- NOTA: arrastre sobre ejes del mundo
-                        v_u_26 = Services.UserInput.InputChanged:Connect(function(p38)
-                            if p38.UserInputType == Enum.UserInputType.MouseMovement or p38.UserInputType == Enum.UserInputType.Touch then
-                                local v39 = v_u_36.Rotation:VectorToWorldSpace(v_u_31)
-                                local v40 = Services.UserInput:GetMouseLocation()
-                                local v41 = workspace.CurrentCamera:ViewportPointToRay(v40.X, v40.Y).Unit
-                                local v42 = Ray.new(v41.Origin, v41.Direction * 10000)
-                                local v43, v44 = computeDraggedDistanceArrow(v_u_36.Position, v39, v42)
-                                if v43 then
-                                    v_u_22:Fire(v_u_31, v44 - v_u_34:ToObjectSpace(v_u_36).Position.Magnitude)
-                                end
-                            end
-                        end)
-                    end
-                end
-            end)
-            table.insert(v_u_21._Handles, v_u_33)
-        end
+    for idx, face in Enum.NormalId:GetEnumItems() do
+        local cone = Instance.new("ConeHandleAdornment")
+        cone.Parent = self._Instance; cone.ZIndex = 1; cone.AlwaysOnTop = true
+        local cyl = Instance.new("CylinderHandleAdornment")
+        cyl.Parent = self._Instance; cyl.ZIndex = 0; cyl.AlwaysOnTop = true
+        local c = getArrowColor(face)
+        cone.Color3 = c; cyl.Color3 = c
+        arrows[idx] = {
+            coneHandle = cone, cylinderHandle = cyl, direction = Vector3.fromNormalId(face), face = face.Name,
+            baseColor = c, mouseDown = false, mouseHovering = false,
+            scale = 0, transp = 1, glow = 0, p0 = nil, p1 = nil,
+        }
+        table.insert(self._Handles, cone); table.insert(self._Handles, cyl)
     end
 
-    v_u_21._Connections = {
-        track(Services.UserInput.InputEnded:Connect(function(p46, _)
-            if p46.UserInputType == Enum.UserInputType.MouseButton1 or p46.UserInputType == Enum.UserInputType.Touch then
-                v_u_21.IsDragging = false
-                v_u_21.ActiveFace = nil
-                for v47, v48 in v_u_25 do
-                    if v48.mouseDown then
-                        v48.mouseDown = false
-                        updateHandles(v_u_25[v47], v_u_21.ActiveFace)
-                        v_u_24:Fire(v48.direction)
+    local function pickArrow(screenPos)
+        local camera = workspace.CurrentCamera
+        local radius = arrowPickRadius()
+        local best, bestD, bestZ = nil, math.huge, math.huge
+        for idx, a in ipairs(arrows) do
+            if a.p0 and a.p1 then
+                local s0 = camera:WorldToViewportPoint(a.p0)
+                local s1 = camera:WorldToViewportPoint(a.p1)
+                if s0.Z > 0 and s1.Z > 0 then
+                    local d = distPointSegment2D(screenPos, Vector2.new(s0.X, s0.Y), Vector2.new(s1.X, s1.Y))
+                    if d <= radius then
+                        -- si dos flechas se solapan en pantalla gana la mas cercana a la camara
+                        if d < bestD - 4 or (math.abs(d - bestD) <= 4 and s0.Z < bestZ) then
+                            best, bestD, bestZ = idx, d, s0.Z
+                        end
                     end
                 end
-                if unlockCamera then unlockCamera() end
-                if v_u_26 then v_u_26:Disconnect(); v_u_26 = nil end
+            end
+        end
+        return best
+    end
+
+    local function screenRay(pos)
+        return workspace.CurrentCamera:ViewportPointToRay(pos.X, pos.Y)
+    end
+
+    local function stopDrag()
+        for _, a in ipairs(arrows) do
+            if a.mouseDown then
+                a.mouseDown = false
+                upEvt:Fire(a.direction)
+            end
+        end
+        self.IsDragging = false
+        self.ActiveFace = nil
+        dragArrow, dragPivot = nil, nil
+        if dragConn then dragConn:Disconnect(); dragConn = nil end
+        if unlockCamera then unlockCamera() end
+    end
+
+    local function beginDrag(idx, inp)
+        local a = arrows[idx]
+        if not a or not self._Adornee or dragConn then return end
+        if lockCamera then lockCamera() end
+        a.mouseDown = true
+        self.ActiveFace = a.face
+        self.IsDragging = true
+        dragArrow = a
+        downEvt:Fire(a.direction)   -- el consumidor guarda estado / updateProxy()
+
+        local adornee = self._Adornee
+        if not adornee then stopDrag(); return end
+        local pivot = arrowPivotAndSize(adornee)
+        if not pivot then stopDrag(); return end
+        if useGlobalSpace then pivot = CFrame.new(pivot.Position) end
+        dragPivot = pivot
+
+        local axisWorld = pivot.Rotation:VectorToWorldSpace(a.direction)
+        local r0 = screenRay(arrowPointerPos(inp))
+        local ok, d0 = computeDraggedDistanceArrow(pivot.Position, axisWorld, Ray.new(r0.Origin, r0.Direction * 10000))
+        dragStart = ok and d0 or 0
+
+        dragConn = Services.UserInput.InputChanged:Connect(function(ci)
+            if ci.UserInputType ~= Enum.UserInputType.MouseMovement and ci.UserInputType ~= Enum.UserInputType.Touch then return end
+            if not dragPivot or not dragArrow then return end
+            local ray = screenRay(arrowPointerPos(ci))
+            local axis = dragPivot.Rotation:VectorToWorldSpace(dragArrow.direction)
+            local ok2, d = computeDraggedDistanceArrow(dragPivot.Position, axis, Ray.new(ray.Origin, ray.Direction * 10000))
+            if ok2 then dragEvt:Fire(dragArrow.direction, d - dragStart) end
+        end)
+    end
+
+    self._Connections = {
+        track(Services.UserInput.InputBegan:Connect(function(inp, processed)
+            if processed or self.IsDragging or not self._Adornee then return end
+            if inp.UserInputType ~= Enum.UserInputType.MouseButton1 and inp.UserInputType ~= Enum.UserInputType.Touch then return end
+            local idx = pickArrow(arrowPointerPos(inp))
+            if idx then beginDrag(idx, inp) end
+        end)),
+        track(Services.UserInput.InputEnded:Connect(function(inp)
+            if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+                if self.IsDragging then stopDrag() end
             end
         end)),
-        track(Services.Run.RenderStepped:Connect(function()
-            if v_u_21._Adornee then
-                local v49 = v_u_21._Adornee
-                local v50, v51
-                if v49:IsA("BasePart") then v50 = v49:GetPivot(); v51 = v49.Size
-                elseif v49:IsA("Model") then v50, v51 = v49:GetBoundingBox() end
-                -- NOTA (MODIFICADO): en modo GLOBAL los handles ignoran la rotacion del bloque: quedan en los ejes
-                -- del mundo (arriba/abajo/izq/der como un bloque 0,0,0) y salen del borde de su caja alineada a ejes.
-                if useGlobalSpace then
-                    local rx, ry, rz = v50.RightVector, v50.UpVector, v50.LookVector
-                    v51 = Vector3.new(
-                        math.abs(rx.X) * v51.X + math.abs(ry.X) * v51.Y + math.abs(rz.X) * v51.Z,
-                        math.abs(rx.Y) * v51.X + math.abs(ry.Y) * v51.Y + math.abs(rz.Y) * v51.Z,
-                        math.abs(rx.Z) * v51.X + math.abs(ry.Z) * v51.Y + math.abs(rz.Z) * v51.Z)
-                    v50 = CFrame.new(v50.Position)
+        track(Services.Run.RenderStepped:Connect(function(dt)
+            local adornee = self._Adornee
+            if not adornee then
+                for _, h in self._Handles do
+                    if h.Adornee ~= nil then h.Adornee = nil end
                 end
-                local v52 = v51 + Vector3.new(1, 1, 1)
-                local camCF = workspace.CurrentCamera.CFrame
-                local sinFov = math.sin(math.rad(workspace.CurrentCamera.FieldOfView))
-                for _, v53 in v_u_25 do
-                    local v54 = v53.coneHandle.CFrame.Position
-                    local v55 = (camCF.Position - v54).Magnitude
-                    local v58 = sinFov * v55 * 0.05
-                    for _, v59 in { v53.coneHandle, v53.cylinderHandle } do
-                        v59.Adornee = workspace.Terrain
-                        local v60 = v53.direction
-                        local v61
-                        local isActive = (v_u_21.ActiveFace == v53.face)
-
-                        if v59:IsA("ConeHandleAdornment") then
-                            v59.Radius = v53.scale * v58; v59.Height = v59.Radius * 4
-                            v61 = v60 * v52 * 0.5 + v60 * v58 + v60 * (v53.scale * v58 * 3)
-                        else
-                            local rad = v53.scale * v58 * 0.5
-                            if v_u_21.ActiveFace and not isActive then
-                                rad = rad * 0.4
-                            end
-                            v53.cylinderHandle.Radius = rad
-                            v53.cylinderHandle.Height = v53.scale * v58 * 6
-                            v61 = v60 * v52 * 0.5 + v60 * v58
-                        end
-                        v59.CFrame = v50 * CFrame.lookAt(v61, v61 + v60, Vector3.new(0, 1, 0))
-                    end
-                    updateHandles(v53, v_u_21.ActiveFace)
-                end
-            else
-                for _, v62 in v_u_21._Handles do
-                    if v62.Adornee ~= nil then v62.Adornee = nil end
-                end
+                appear, hadAdornee, hoverIdx = 0, false, nil
+                for _, a in ipairs(arrows) do a.scale, a.transp, a.glow, a.mouseHovering = 0, 1, 0, false end
+                return
             end
-        end))
+
+            local pivot, size = arrowPivotAndSize(adornee)
+            if not pivot then return end
+            -- en modo GLOBAL los handles ignoran la rotacion del bloque: quedan en los ejes del mundo
+            if useGlobalSpace then
+                local rx, ry, rz = pivot.RightVector, pivot.UpVector, pivot.LookVector
+                size = Vector3.new(
+                    math.abs(rx.X) * size.X + math.abs(ry.X) * size.Y + math.abs(rz.X) * size.Z,
+                    math.abs(rx.Y) * size.X + math.abs(ry.Y) * size.Y + math.abs(rz.Y) * size.Z,
+                    math.abs(rx.Z) * size.X + math.abs(ry.Z) * size.Y + math.abs(rz.Z) * size.Z)
+                pivot = CFrame.new(pivot.Position)
+            end
+            local half = (size + Vector3.new(1, 1, 1)) * 0.5
+
+            -- aparicion con rebote al seleccionar un bloque
+            if not hadAdornee then hadAdornee = true; appear = 0 end
+            appear = math.min(1, appear + dt / 0.38)
+            local pop = easeOutBack(appear)
+
+            -- hover (solo si no se esta arrastrando)
+            if not self.IsDragging then
+                local newHover = pickArrow(Services.UserInput:GetMouseLocation())
+                if Services.UserInput:GetLastInputType() == Enum.UserInputType.Touch then newHover = nil end
+                hoverIdx = newHover
+            else
+                hoverIdx = nil
+            end
+
+            local camera = workspace.CurrentCamera
+            local camPos = camera.CFrame.Position
+            local sinFov = math.sin(math.rad(camera.FieldOfView))
+            local alpha = 1 - math.exp(-dt * 16)   -- suavizado independiente del framerate
+            local baseScale = v_u_14.None.Scale
+
+            for idx, a in ipairs(arrows) do
+                local dir = a.direction
+                a.mouseHovering = (hoverIdx == idx)
+                local isActive = self.ActiveFace == a.face
+                local dimmed = self.ActiveFace ~= nil and not isActive
+
+                local state = a.mouseDown and "Dragging" or (a.mouseHovering and "Hovering" or "None")
+                local targetScale = v_u_14[state].Scale
+                local targetTransp = v_u_14[state].Transparency
+                local targetGlow = a.mouseDown and 0.55 or (a.mouseHovering and 0.35 or 0)
+                if dimmed then targetScale = baseScale * 0.75; targetTransp = 0.92; targetGlow = 0 end
+
+                a.scale = a.scale + (targetScale - a.scale) * alpha
+                a.transp = a.transp + (targetTransp - a.transp) * alpha
+                a.glow = a.glow + (targetGlow - a.glow) * alpha
+                local sc = a.scale * pop
+
+                local tipRef = pivot * (dir * half)
+                local dist = (camPos - tipRef).Magnitude
+                local unit = sinFov * dist * 0.05
+
+                -- segmento (mundo) que usa el picking: mismo largo que la flecha dibujada
+                local nBase = baseScale
+                local edge = (dir.X ~= 0 and half.X) or (dir.Y ~= 0 and half.Y) or half.Z
+                a.p0 = pivot * (dir * (edge + unit * (1 - 3 * nBase)))
+                a.p1 = pivot * (dir * (edge + unit * (1 + 5 * nBase)))
+
+                local col = a.baseColor:Lerp(Color3.new(1, 1, 1), a.glow)
+                for _, h in { a.coneHandle, a.cylinderHandle } do
+                    h.Adornee = workspace.Terrain
+                    h.Color3 = col
+                    h.Transparency = math.clamp(a.transp + (1 - math.min(pop, 1)) * 0.6, 0, 1)
+                end
+
+                local cone, cyl = a.coneHandle, a.cylinderHandle
+                local radius = math.max(sc * unit, 0.001)
+                cone.Radius = radius; cone.Height = radius * 4
+                local cv = dir * edge + dir * unit + dir * (sc * unit * 3)
+                cone.CFrame = pivot * CFrame.lookAt(cv, cv + dir, Vector3.new(0, 1, 0))
+                cyl.Radius = math.max(sc * unit * 0.5, 0.001)
+                cyl.Height = math.max(sc * unit * 6, 0.001)
+                local yv = dir * edge + dir * unit
+                cyl.CFrame = pivot * CFrame.lookAt(yv, yv + dir, Vector3.new(0, 1, 0))
+            end
+        end)),
     }
-    return v_u_21
+    return self
 end
 
 function ArrowDragger:SetAdornee(p65)
